@@ -1,0 +1,186 @@
+service: intellilearn
+frameworkVersion: '4'
+
+plugins:
+  - serverless-dotenv-plugin
+
+custom:
+  dotenv:
+    path: .env
+
+provider:
+  name: aws
+  runtime: nodejs18.x
+  region: ap-south-1
+  httpApi:
+    cors:
+      allowedOrigins:
+        - http://localhost:3000
+        - http://13.126.24.200
+        - '*'
+      allowedHeaders:
+        - Content-Type
+        - Authorization
+      allowedMethods:
+        - GET
+        - POST
+        - DELETE
+        - OPTIONS
+        - PUT
+      allowCredentials: false
+  environment:
+    COGNITO_USER_POOL_ID: ap-south-1_RFUB0zi3i
+    COGNITO_APP_CLIENT_ID: 77fufjis8fkprog81s1m6gvof4
+    ASSETS_BUCKET: intellilearn-assets-arjun-dev
+    COURSES_TABLE: IntelliLearn-Courses-${opt:stage, 'dev'}
+    CONTENT_TABLE: IntelliLearn-Content-${opt:stage, 'dev'}
+    PROGRESS_TABLE: IntelliLearn-Progress-${opt:stage, 'dev'}
+    CLOUDFRONT_DOMAIN: d2fdhbzz63tlp5.cloudfront.net
+    NOTIFY_TOPIC_ARN: !Ref NotifyTopic
+    JWKS_ISSUER: https://cognito-idp.${self:provider.region}.amazonaws.com/ap-south-1_RFUB0zi3i
+    JWKS_AUDIENCE: 77fufjis8fkprog81s1m6gvof4
+    
+    OPENAI_API_KEY: ${env:OPENAI_API_KEY, 'your-openai-api-key-here'}
+
+  iamRoleStatements:
+    - Effect: Allow
+      Action:
+        - s3:GetObject
+        - s3:PutObject
+        - s3:ListBucket
+      Resource:
+        - !Sub arn:aws:s3:::${self:provider.environment.ASSETS_BUCKET}
+        - !Sub arn:aws:s3:::${self:provider.environment.ASSETS_BUCKET}/*
+
+    - Effect: Allow
+      Action:
+        - dynamodb:PutItem
+        - dynamodb:GetItem
+        - dynamodb:Query
+        - dynamodb:Scan
+        - dynamodb:UpdateItem
+        - dynamodb:DeleteItem
+      Resource:
+        - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${self:provider.environment.COURSES_TABLE}
+        - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${self:provider.environment.CONTENT_TABLE}
+        - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${self:provider.environment.CONTENT_TABLE}/index/*
+        - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${self:provider.environment.PROGRESS_TABLE}
+
+    - Effect: Allow
+      Action:
+        - sns:Publish
+      Resource: 
+        - !Sub arn:aws:sns:${AWS::Region}:${AWS::AccountId}:intellilearn-notify-${opt:stage, 'dev'}
+
+    - Effect: Allow
+      Action:
+        - transcribe:StartTranscriptionJob
+        - transcribe:GetTranscriptionJob
+        - transcribe:ListTranscriptionJobs
+        - transcribe:DeleteTranscriptionJob
+      Resource: "*"
+    
+    - Effect: Allow
+      Action:
+        - cognito-idp:AdminConfirmSignUp
+        - cognito-idp:AdminGetUser
+      Resource: 
+        - !Sub arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/${self:provider.environment.COGNITO_USER_POOL_ID}
+    
+    - Effect: Allow
+      Action:
+        - s3:GetObject
+        - s3:PutObject
+      Resource:
+        - !Sub arn:aws:s3:::${self:provider.environment.ASSETS_BUCKET}/transcripts/*
+
+functions:
+  api:
+    handler: lambdas/api-final.handler
+    timeout: 300
+    memorySize: 1024
+    events:
+      - httpApi:
+          path: /{proxy+}
+          method: ANY
+
+  transcribeProcessor:
+    handler: lambdas/transcribeProcessor.handler
+    timeout: 300
+    memorySize: 2048
+    events:
+      - s3:
+          bucket: ${self:provider.environment.ASSETS_BUCKET}
+          event: s3:ObjectCreated:*
+          existing: true
+          rules:
+            - prefix: uploads/
+
+resources:
+  Resources:
+    AssetsBucket:
+      Type: AWS::S3::Bucket
+      Properties:
+        BucketName: ${self:provider.environment.ASSETS_BUCKET}
+        CorsConfiguration:
+          CorsRules:
+            - AllowedOrigins: ['*']
+              AllowedMethods: ['GET','PUT','HEAD']
+              AllowedHeaders: ['*']
+
+    CoursesTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.COURSES_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: courseId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: courseId
+            KeyType: HASH
+
+    ContentTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.CONTENT_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: contentId
+            AttributeType: S
+          - AttributeName: courseId
+            AttributeType: S
+          - AttributeName: type
+            AttributeType: S
+        KeySchema:
+          - AttributeName: contentId
+            KeyType: HASH
+        GlobalSecondaryIndexes:
+          - IndexName: courseTypeIdx
+            KeySchema:
+              - AttributeName: courseId
+                KeyType: HASH
+              - AttributeName: type
+                KeyType: RANGE
+            Projection: { ProjectionType: ALL }
+
+    ProgressTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.PROGRESS_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: userId
+            AttributeType: S
+          - AttributeName: courseId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: userId
+            KeyType: HASH
+          - AttributeName: courseId
+            KeyType: RANGE
+
+    NotifyTopic:
+      Type: AWS::SNS::Topic
+      Properties:
+        TopicName: intellilearn-notify-${opt:stage, 'dev'}
